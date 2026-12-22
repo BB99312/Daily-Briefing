@@ -10,6 +10,7 @@ import json
 import os
 import re
 from datetime import datetime, timezone, timedelta
+from itertools import zip_longest
 from pathlib import Path
 
 # ── Section definitions ───────────────────────────────────────────────────────
@@ -20,7 +21,6 @@ SECTIONS = {
         "subtitle": "Europe, Asia, Africa &amp; Latin America",
         "feeds": [
             "http://feeds.bbci.co.uk/news/world/rss.xml",
-            "https://feeds.reuters.com/Reuters/worldNews",
             "https://rss.nytimes.com/services/xml/rss/nyt/World.xml",
             "https://www.theguardian.com/world/rss",
             "https://feeds.npr.org/1004/rss.xml",
@@ -44,7 +44,7 @@ SECTIONS = {
             "http://feeds.bbci.co.uk/news/world/middle_east/rss.xml",
             "https://rss.nytimes.com/services/xml/rss/nyt/MiddleEast.xml",
             "https://www.arabnews.com/rss.xml",
-            "https://gulfnews.com/rss",
+            "https://gulfnews.com/feed",
         ],
         "keywords": [
             "israel", "palestine", "iran", "iraq", "syria", "lebanon",
@@ -63,8 +63,7 @@ SECTIONS = {
             "https://www.defenseone.com/rss/all/",
             "https://breakingdefense.com/feed/",
             "https://warontherocks.com/feed/",
-            "https://www.politico.com/rss/nationalsecurity.xml",
-            "https://feeds.reuters.com/Reuters/worldNews",
+            "https://rss.politico.com/defense.xml",
         ],
         "keywords": [
             "military", "pentagon", "defense", "defence", "nato", "troops",
@@ -82,8 +81,6 @@ SECTIONS = {
         "feeds": [
             "https://www.scotusblog.com/feed/",
             "https://abovethelaw.com/feed/",
-            "https://feeds.reuters.com/reuters/legal",
-            "https://www.thenationallawreview.com/rss.xml",
         ],
         "keywords": [
             "court", "ruling", "lawsuit", "judge", "supreme court", "scotus",
@@ -99,9 +96,7 @@ SECTIONS = {
         "subtitle": "Airlines, aircraft, safety &amp; industry news",
         "feeds": [
             "https://simpleflying.com/feed/",
-            "http://avherald.com/avh.rss",
             "https://theaircurrent.com/feed/",
-            "https://feeds.reuters.com/Reuters/businessNews",
         ],
         "keywords": [
             "airline", "aircraft", "aviation", "flight", "faa", "pilot",
@@ -116,7 +111,7 @@ SECTIONS = {
         "subtitle": "Federal politics, legislation &amp; policy debates",
         "feeds": [
             "https://feeds.npr.org/1014/rss.xml",
-            "https://www.politico.com/rss/politicopicks.xml",
+            "https://rss.politico.com/politics-news.xml",
             "https://thehill.com/feed/",
             "https://rss.nytimes.com/services/xml/rss/nyt/Politics.xml",
             "https://feeds.washingtonpost.com/rss/politics",
@@ -169,10 +164,12 @@ Articles to evaluate:
 
 def fetch_articles(feeds, keywords):
     cutoff = datetime.now(timezone.utc) - timedelta(hours=LOOKBACK_HOURS)
-    articles = []
+    by_feed = []
     seen_titles = set()
 
     for url in feeds:
+        articles = []
+        by_feed.append(articles)
         try:
             feed = feedparser.parse(url, request_headers={"User-Agent": "DailyBriefingBot/1.0"})
             for entry in feed.entries:
@@ -219,7 +216,10 @@ def fetch_articles(feeds, keywords):
         except Exception as e:
             print(f"  Warning: could not fetch {url}: {e}")
 
-    return articles[:MAX_ARTICLES_PER_SECTION]
+    # Take one article from each source in turn, so the first feeds in the list
+    # can't use up the whole allowance and crowd out the rest.
+    mixed = [a for turn in zip_longest(*by_feed) for a in turn if a]
+    return mixed[:MAX_ARTICLES_PER_SECTION]
 
 
 # ── Claude curation ───────────────────────────────────────────────────────────
@@ -247,10 +247,10 @@ def curate_section(client, section_key, articles):
         data = json.loads(raw)
         return data.get("stories", [])
     except json.JSONDecodeError as e:
-        print(f"  Error parsing Claude response for {section_key}: {e}")
+        print(f"::warning::{section_key} is empty: could not read Claude's response: {e}")
         return []
     except Exception as e:
-        print(f"  Error curating {section_key}: {e}")
+        print(f"::warning::{section_key} is empty: {e}")
         return []
 
 
@@ -293,7 +293,7 @@ def render_section(section_key, stories):
   </section>"""
 
 
-def render_full_page(edition_date, sections_html, css_path="style.css"):
+def render_full_page(edition_date, sections_html, root=""):
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -302,20 +302,20 @@ def render_full_page(edition_date, sections_html, css_path="style.css"):
   <title>The Daily Briefing — {edition_date}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;0,900;1,400&family=Source+Serif+4:opsz,ital,wght@8..60,0,300;8..60,0,400;8..60,0,600;8..60,1,400&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="{css_path}" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="{root}style.css" />
 </head>
 <body>
   <header class="masthead">
     <div class="masthead-topbar">
-      <span class="topbar-left"><a href="archive.html">Past Editions</a></span>
+      <span class="topbar-left"><a href="{root}archive.html">Past Editions</a></span>
       <span class="topbar-right">{edition_date}</span>
     </div>
     <div class="masthead-name-block">
       <div class="masthead-rule-top"></div>
       <h1 class="pub-name">The Daily Briefing</h1>
       <div class="masthead-rule-mid"></div>
-      <p class="pub-tagline">&ldquo;Curated intelligence across four subjects&rdquo;</p>
+      <p class="pub-tagline">Curated intelligence across six subjects</p>
       <div class="masthead-rule-bottom"></div>
     </div>
     <nav class="section-nav">
@@ -338,7 +338,7 @@ def render_full_page(edition_date, sections_html, css_path="style.css"):
       The Daily Briefing is generated each morning using curated RSS feeds and the Claude AI API.
       All stories link to their original sources; no full articles are reproduced.
     </p>
-    <p class="footer-text"><a href="archive.html">Browse the archive</a></p>
+    <p class="footer-text"><a href="{root}archive.html">Browse the archive</a></p>
   </footer>
 </body>
 </html>"""
@@ -358,7 +358,7 @@ def render_archive_page(editions):
   <title>Archive — The Daily Briefing</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;0,900;1,400&family=Source+Serif+4:opsz,ital,wght@8..60,0,300;8..60,0,400;8..60,0,600;8..60,1,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:ital,wght@0,400;0,600;0,700;0,800;1,400&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -371,7 +371,7 @@ def render_archive_page(editions):
       <div class="masthead-rule-top"></div>
       <h1 class="pub-name">The Daily Briefing</h1>
       <div class="masthead-rule-mid"></div>
-      <p class="pub-tagline">&ldquo;Curated intelligence across four subjects&rdquo;</p>
+      <p class="pub-tagline">Curated intelligence across six subjects</p>
       <div class="masthead-rule-bottom"></div>
     </div>
   </header>
@@ -416,6 +416,7 @@ def main():
     print(f"{'='*55}\n")
 
     all_sections_html = ""
+    total_stories = 0
 
     for section_key, section_cfg in SECTIONS.items():
         print(f"[{section_cfg['title'].replace('&amp;', '&')}]")
@@ -431,17 +432,25 @@ def main():
             print(f"  No articles found — section will be empty")
             stories = []
 
+        total_stories += len(stories)
         all_sections_html += render_section(section_key, stories)
         print()
 
+    # Never replace a good edition with a blank one. Exiting with an error marks
+    # the run as failed on GitHub and leaves the live site as it was.
+    if total_stories == 0:
+        raise SystemExit("::error::No stories in any section, so nothing was published. "
+                         "See the warnings above. If they mention a credit balance, add "
+                         "credit at https://platform.claude.com under Billing.")
+
     # Write this edition's archive file
-    edition_html = render_full_page(edition_date, all_sections_html, css_path="../style.css")
+    edition_html = render_full_page(edition_date, all_sections_html, root="../")
     edition_file = editions_dir / f"{filename_date}.html"
     edition_file.write_text(edition_html, encoding="utf-8")
     print(f"Wrote: docs/editions/{filename_date}.html")
 
     # Update index.html
-    index_html = render_full_page(edition_date, all_sections_html, css_path="style.css")
+    index_html = render_full_page(edition_date, all_sections_html)
     (docs_dir / "index.html").write_text(index_html, encoding="utf-8")
     print("Updated: docs/index.html")
 
@@ -450,6 +459,8 @@ def main():
     for f in editions_dir.glob("[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].html"):
         try:
             d = datetime.strptime(f.stem, "%Y-%m-%d")
+            if "<article" not in f.read_text(encoding="utf-8"):
+                continue
             editions.append({
                 "date": f.stem,
                 "filename": f.name,
